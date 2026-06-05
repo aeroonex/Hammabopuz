@@ -9,7 +9,7 @@ jobs:
   deploy:
     name: Deploy to Server
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -26,13 +26,106 @@ jobs:
             --exclude='.env.production' \
             .
 
-      - name: Upload and deploy via webhook
-        run: |
-          curl -sf -X POST \
-            -H "X-Deploy-Token: ${{ secrets.DEPLOY_TOKEN }}" \
-            -F "source=@source.tar.gz" \
-            --max-time 600 \
-            http://103.195.6.110/api/deploy
+      - name: Upload source to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASS }}
+          source: source.tar.gz
+          target: /tmp/
+
+      - name: Build and restart on server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASS }}
+          script_stop: true
+          script: |
+            set -e
+            APP_DIR="/var/www/smart-cam"
+            BACKUP="/tmp/smart-cam-bak-$(date +%s)"
+
+            echo "=== [0/7] Asosiy paketlar tekshirish ==="
+            command -v node &>/dev/null || {
+              curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+              apt-get install -y nodejs
+            }
+            command -v pnpm &>/dev/null || npm install -g pnpm
+            command -v pm2  &>/dev/null || npm install -g pm2
+            if ! command -v nginx &>/dev/null; then
+              apt-get update -qq && apt-get install -y nginx
+              cat > /etc/nginx/sites-available/smart-cam << 'NGINX'
+            server {
+                listen 80 default_server;
+                server_name _;
+                client_max_body_size 300M;
+                proxy_read_timeout 600s;
+                location / {
+                    proxy_pass http://localhost:3001;
+                    proxy_http_version 1.1;
+                    proxy_set_header Upgrade $http_upgrade;
+                    proxy_set_header Connection 'upgrade';
+                    proxy_set_header Host $host;
+                    proxy_cache_bypass $http_upgrade;
+                }
+            }
+            NGINX
+              ln -sf /etc/nginx/sites-available/smart-cam /etc/nginx/sites-enabled/
+              rm -f /etc/nginx/sites-enabled/default
+              nginx -t && systemctl restart nginx && systemctl enable nginx
+            fi
+
+            echo "=== [1/6] Backup saqlash ==="
+            mkdir -p "$BACKUP"
+            [ -f "$APP_DIR/.env" ]        && cp "$APP_DIR/.env"        "$BACKUP/"
+            [ -f "$APP_DIR/.env.local" ]  && cp "$APP_DIR/.env.local"  "$BACKUP/"
+            [ -d "$APP_DIR/uploads" ]     && cp -a "$APP_DIR/uploads"  "$BACKUP/"
+
+            echo "=== [2/6] Yangi manba kodini chiqarish ==="
+            mkdir -p "$APP_DIR"
+            tar -xzf /tmp/source.tar.gz -C "$APP_DIR"
+
+            echo "=== [3/6] .env va uploads tiklash ==="
+            [ -f "$BACKUP/.env" ]       && cp "$BACKUP/.env"       "$APP_DIR/"
+            [ -f "$BACKUP/.env.local" ] && cp "$BACKUP/.env.local" "$APP_DIR/"
+            if [ -d "$BACKUP/uploads" ]; then
+              mkdir -p "$APP_DIR/uploads"
+              cp -a "$BACKUP/uploads/." "$APP_DIR/uploads/"
+            fi
+            rm -rf "$BACKUP"
+
+            echo "=== [4/6] Dependencies o'rnatish ==="
+            cd "$APP_DIR"
+            pnpm install --frozen-lockfile
+
+            echo "=== [5/6] Build qilish (serverning .env ishlatiladi) ==="
+            pnpm run build 2>/dev/null || npm run build
+
+            echo "=== [6/6] pm2 restart ==="
+            if pm2 list 2>/dev/null | grep -q "smart-cam"; then
+              pm2 restart smart-cam
+            else
+              NODE_ENV=production pm2 start server/index.cjs \
+                --name smart-cam \
+                --env production
+            fi
+            pm2 save --force
+            pm2 startup systemd -u root --hp /root 2>/dev/null || true
+
+            echo "=== Health check ==="
+            sleep 5
+            if curl -sf http://localhost:3001 > /dev/null 2>&1; then
+              echo "✅ Deploy muvaffaqiyatli! http://${{ secrets.SSH_HOST }}"
+            else
+              echo "⚠️ App javob bermayapti — loglar:"
+              pm2 logs smart-cam --lines 30 --nostream || true
+              exit 1
+            fi
+
+            rm -f /tmp/source.tar.gz
+            echo "=== ✅ Hamma narsa tayyor ==="
 
       - name: Notify Telegram on success
         if: success()

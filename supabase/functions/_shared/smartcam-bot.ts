@@ -134,6 +134,7 @@ export function buildAdminReplyKeyboard() {
     keyboard: [
       [{ text: "📋 Buyurtmalar" }, { text: "📊 Statistika" }],
       [{ text: "⏳ Kutayotganlar" }, { text: "ℹ️ Yordam" }],
+      [{ text: "🚀 Deploy" }],
     ],
     resize_keyboard: true,
     is_persistent: true,
@@ -488,7 +489,7 @@ export function renderAdminPanel(firstName?: string) {
     "  /orders — oxirgi buyurtmalar",
     "  /admin_stats — statistika",
     "  /admin_pending — to'lovni kutayotgan",
-    "  /admin_orders — barcha so'nggi",
+    "  /deploy — serverga deploy qilish",
     "  /help — yordam",
   ].join("\n");
 }
@@ -502,6 +503,7 @@ export function renderHelp(isAdmin: boolean) {
       "/admin_orders — oxirgi buyurtmalar (batafsil)",
       "/admin_stats — umumiy statistika",
       "/admin_pending — to'lovni kutayotgan buyurtmalar",
+      "/deploy — serverga bir klikda deploy",
       "/cancel — joriy jarayonni bekor qilish",
       "",
       "Inline tugmalar:",

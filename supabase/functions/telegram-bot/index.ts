@@ -817,6 +817,55 @@ async function handleMessage(
     return;
   }
 
+  // ── /deploy (admin only — GitHub Actions workflow_dispatch) ──────────────
+  if (text === "/deploy") {
+    if (!adminMode) {
+      await sendMessage(deps.botToken, chatId, "⛔ Siz admin emassiz.");
+      return;
+    }
+    const githubPat = Deno.env.get("GITHUB_PAT") ?? "";
+    if (!githubPat) {
+      await sendMessage(
+        deps.botToken, chatId,
+        "❌ GITHUB_PAT sozlanmagan.\n\nSupabase Dashboard → Edge Functions → telegram-bot → Secrets ga qo'shing.",
+      );
+      return;
+    }
+    await sendMessage(deps.botToken, chatId, "🚀 Deploy buyrug'i yuborilmoqda...");
+    try {
+      const resp = await fetch(
+        "https://api.github.com/repos/aeroonex/Hammabopuz/actions/workflows/deploy.yml/dispatches",
+        {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${githubPat}`,
+            "Accept": "application/vnd.github.v3+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "SmartCam-TelegramBot/1.0",
+          },
+          body: JSON.stringify({ ref: "main" }),
+        },
+      );
+      if (resp.status === 204) {
+        await sendMessage(
+          deps.botToken, chatId,
+          "✅ Deploy ishga tushdi!\n\nGitHub Actions serverga yuklab bermoqda.\n3-5 daqiqadan so'ng tayyor bo'ladi 🎉",
+        );
+      } else {
+        const errText = await resp.text().catch(() => "");
+        await sendMessage(
+          deps.botToken, chatId,
+          `❌ Deploy xatolik: HTTP ${resp.status}\n${errText.slice(0, 300)}`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await sendMessage(deps.botToken, chatId, `❌ Deploy so'rov xatoligi:\n${msg.slice(0, 200)}`);
+    }
+    return;
+  }
+
   // ── /admin_stats ──────────────────────────────────────────────────────────
   if (text === "/admin_stats") {
     if (!adminMode) {
@@ -833,6 +882,7 @@ async function handleMessage(
   if (text === "❓ Yordam" || text === "ℹ️ Yordam") text = "/help";
   if (text === "📊 Statistika") text = "/admin_stats";
   if (text === "⏳ Kutayotganlar") text = "/admin_pending";
+  if (text === "🚀 Deploy") text = "/deploy";
   if (text === "🛍️ Do'konga o'tish") {
     const appUrl = Deno.env.get("APP_URL") ?? "https://hammabopuz.uz";
     await sendMessage(deps.botToken, chatId, `🛍️ Do'konimizga o'ting:\n${appUrl}`);
