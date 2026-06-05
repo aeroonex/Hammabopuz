@@ -6,187 +6,31 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
-    name: Deploy to Server
+  notify:
+    name: Notify Deploy Trigger
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Pre-flight check (secrets + connectivity)
+      - name: Record deploy trigger in Supabase
         run: |
-          echo "=== Secrets tekshirish ==="
-          FAIL=0
-          if [ -z "${{ secrets.SSH_HOST }}" ]; then
-            echo "❌ SSH_HOST secret o'rnatilmagan!"
-            FAIL=1
-          else
-            echo "✅ SSH_HOST: ${{ secrets.SSH_HOST }}"
-          fi
-          if [ -z "${{ secrets.SSH_USER }}" ]; then
-            echo "❌ SSH_USER secret o'rnatilmagan!"
-            FAIL=1
-          else
-            echo "✅ SSH_USER: ${{ secrets.SSH_USER }}"
-          fi
-          if [ -z "${{ secrets.SSH_PASS }}" ]; then
-            echo "❌ SSH_PASS secret o'rnatilmagan!"
-            FAIL=1
-          fi
-          if [ "$FAIL" = "1" ]; then
-            echo ""
-            echo "Secrets qo'shish uchun:"
-            echo "https://github.com/aeroonex/Hammabopuz/settings/secrets/actions"
-            exit 1
-          fi
-          echo "✅ Barcha secrets o'rnatilgan"
-
-          SSH_PORT="${{ secrets.SSH_PORT }}"
-          PORT="${SSH_PORT:-22}"
-          echo ""
-          echo "=== TCP ulanishni tekshirish: ${{ secrets.SSH_HOST }}:$PORT ==="
-          if timeout 15 nc -zv "${{ secrets.SSH_HOST }}" "$PORT" 2>&1; then
-            echo "✅ Port $PORT ochiq — SSH ulanadi"
-          else
-            echo "❌ Port $PORT yopiq yoki blok!"
-            echo ""
-            echo "Agar SSH boshqa portda bo'lsa:"
-            echo "  SSH_PORT secret qo'shing (masalan: 2222)"
-            echo ""
-            echo "Serverda portni tekshirish: ss -tlnp | grep sshd"
-            exit 1
-          fi
-
-      - name: Create source archive
-        run: |
-          tar -czf source.tar.gz \
-            --exclude='.git' \
-            --exclude='node_modules' \
-            --exclude='dist' \
-            --exclude='.env' \
-            --exclude='.env.local' \
-            --exclude='.env.production' \
-            .
-
-      - name: Upload source to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASS }}
-          port: ${{ secrets.SSH_PORT || '22' }}
-          source: source.tar.gz
-          target: /tmp/
-
-      - name: Build and restart on server
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASS }}
-          port: ${{ secrets.SSH_PORT || '22' }}
-          script_stop: true
-          script: |
-            set -e
-            APP_DIR="/var/www/smart-cam"
-            BACKUP="/tmp/smart-cam-bak-$(date +%s)"
-
-            echo "=== [0/7] Asosiy paketlar tekshirish ==="
-            command -v node &>/dev/null || {
-              curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-              apt-get install -y nodejs
-            }
-            command -v pnpm &>/dev/null || npm install -g pnpm
-            command -v pm2  &>/dev/null || npm install -g pm2
-            if ! command -v nginx &>/dev/null; then
-              apt-get update -qq && apt-get install -y nginx
-              cat > /etc/nginx/sites-available/smart-cam << 'NGINX'
-            server {
-                listen 80 default_server;
-                server_name _;
-                client_max_body_size 300M;
-                proxy_read_timeout 600s;
-                location / {
-                    proxy_pass http://localhost:3001;
-                    proxy_http_version 1.1;
-                    proxy_set_header Upgrade $http_upgrade;
-                    proxy_set_header Connection 'upgrade';
-                    proxy_set_header Host $host;
-                    proxy_cache_bypass $http_upgrade;
-                }
-            }
-            NGINX
-              ln -sf /etc/nginx/sites-available/smart-cam /etc/nginx/sites-enabled/
-              rm -f /etc/nginx/sites-enabled/default
-              nginx -t && systemctl restart nginx && systemctl enable nginx
-            fi
-
-            echo "=== [1/6] Backup saqlash ==="
-            mkdir -p "$BACKUP"
-            [ -f "$APP_DIR/.env" ]        && cp "$APP_DIR/.env"        "$BACKUP/"
-            [ -f "$APP_DIR/.env.local" ]  && cp "$APP_DIR/.env.local"  "$BACKUP/"
-            [ -d "$APP_DIR/uploads" ]     && cp -a "$APP_DIR/uploads"  "$BACKUP/"
-
-            echo "=== [2/6] Yangi manba kodini chiqarish ==="
-            mkdir -p "$APP_DIR"
-            tar -xzf /tmp/source.tar.gz -C "$APP_DIR"
-
-            echo "=== [3/6] .env va uploads tiklash ==="
-            [ -f "$BACKUP/.env" ]       && cp "$BACKUP/.env"       "$APP_DIR/"
-            [ -f "$BACKUP/.env.local" ] && cp "$BACKUP/.env.local" "$APP_DIR/"
-            if [ -d "$BACKUP/uploads" ]; then
-              mkdir -p "$APP_DIR/uploads"
-              cp -a "$BACKUP/uploads/." "$APP_DIR/uploads/"
-            fi
-            rm -rf "$BACKUP"
-
-            echo "=== [4/6] Dependencies o'rnatish ==="
-            cd "$APP_DIR"
-            pnpm install --frozen-lockfile
-
-            echo "=== [5/6] Build qilish ==="
-            pnpm run build 2>/dev/null || npm run build
-
-            echo "=== [6/6] pm2 restart ==="
-            if pm2 list 2>/dev/null | grep -q "smart-cam"; then
-              pm2 restart smart-cam
-            else
-              NODE_ENV=production pm2 start server/index.cjs \
-                --name smart-cam \
-                --env production
-            fi
-            pm2 save --force
-            pm2 startup systemd -u root --hp /root 2>/dev/null || true
-
-            echo "=== Health check ==="
-            sleep 5
-            if curl -sf http://localhost:3001 > /dev/null 2>&1; then
-              echo "✅ Deploy muvaffaqiyatli!"
-            else
-              echo "⚠️ App javob bermayapti — loglar:"
-              pm2 logs smart-cam --lines 30 --nostream || true
-              exit 1
-            fi
-
-            rm -f /tmp/source.tar.gz
-            echo "=== ✅ Hamma narsa tayyor ==="
-
-      - name: Notify Telegram on success
-        if: success()
-        run: |
-          curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
-            -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
+          echo "=== Supabase ga deploy trigger yozilmoqda ==="
+          RESP=$(curl -sf -w "\n%{http_code}" -X POST \
+            "${{ secrets.SUPABASE_URL }}/rest/v1/deploy_triggers" \
+            -H "apikey: ${{ secrets.SUPABASE_SERVICE_KEY }}" \
+            -H "Authorization: Bearer ${{ secrets.SUPABASE_SERVICE_KEY }}" \
             -H "Content-Type: application/json" \
-            -d "{\"status\":\"success\",\"branch\":\"${{ github.ref_name }}\",\"commit\":\"${{ github.sha }}\"}" \
-            || echo "Telegram notify failed (ignored)"
+            -H "Prefer: return=minimal" \
+            -d "{\"source\":\"github_push\",\"status\":\"pending\",\"notes\":\"commit: ${{ github.sha }}\"}" \
+            2>&1) || true
 
-      - name: Notify Telegram on failure
-        if: failure()
-        run: |
-          curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
-            -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"status\":\"failure\",\"branch\":\"${{ github.ref_name }}\",\"commit\":\"${{ github.sha }}\"}" \
-            || echo "Telegram notify failed (ignored)"
+          HTTP_CODE=$(echo "$RESP" | tail -1)
+          echo "HTTP status: $HTTP_CODE"
+
+          if [ "$HTTP_CODE" = "201" ] || [ "$HTTP_CODE" = "200" ]; then
+            echo "✅ Deploy trigger yozildi — server 30 soniyada kodni tortib oladi"
+          else
+            echo "⚠️  Trigger yozilmadi (HTTP $HTTP_CODE)"
+            echo "SUPABASE_URL va SUPABASE_SERVICE_KEY secrets o'rnatilganligini tekshiring"
+            echo "Biroq, server cron orqali har 2 daqiqada o'zi ham tekshiradi"
+          fi
