@@ -95,6 +95,72 @@ app.get('/api/media-list', (req, res) => {
   }
 });
 
+/* ── POST /api/deploy  (GitHub Actions webhook) ─── */
+{
+  const deployUpload = multer({ dest: '/tmp/', limits: { fileSize: 300 * 1024 * 1024 } });
+  const { spawn } = require('child_process');
+  const APP_DIR = process.env.APP_DIR || '/var/www/smart-cam';
+
+  app.post('/api/deploy', deployUpload.single('source'), async (req, res) => {
+    const token = req.headers['x-deploy-token'];
+    const expected = process.env.DEPLOY_TOKEN;
+    if (!expected || token !== expected) {
+      if (req.file) fs.unlink(req.file.path, () => {});
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    if (!req.file) return res.status(400).json({ error: 'source file required' });
+
+    const tar = req.file.path;
+
+    const run = (script) => new Promise((resolve, reject) => {
+      const p = spawn('bash', ['-c', script]);
+      p.stdout.on('data', d => process.stdout.write('[deploy] ' + d));
+      p.stderr.on('data', d => process.stderr.write('[deploy] ' + d));
+      p.on('close', code => code === 0 ? resolve() : reject(new Error('exit ' + code)));
+    });
+
+    try {
+      await run(`
+        set -e
+        B="/tmp/sc-bak-$(date +%s)"
+        mkdir -p "$B"
+        [ -f "${APP_DIR}/.env" ]       && cp "${APP_DIR}/.env"       "$B/"
+        [ -f "${APP_DIR}/.env.local" ] && cp "${APP_DIR}/.env.local" "$B/"
+        [ -d "${APP_DIR}/uploads" ]    && cp -a "${APP_DIR}/uploads" "$B/"
+        mkdir -p "${APP_DIR}"
+        tar -xzf "${tar}" -C "${APP_DIR}"
+        [ -f "$B/.env" ]       && cp "$B/.env"       "${APP_DIR}/"
+        [ -f "$B/.env.local" ] && cp "$B/.env.local" "${APP_DIR}/"
+        if [ -d "$B/uploads" ]; then
+          mkdir -p "${APP_DIR}/uploads"
+          cp -a "$B/uploads/." "${APP_DIR}/uploads/"
+        fi
+        rm -rf "$B"
+        cd "${APP_DIR}"
+        command -v pnpm &>/dev/null && pnpm install --frozen-lockfile || npm install
+        pnpm run build 2>/dev/null || npm run build
+        rm -f "${tar}"
+      `);
+
+      // Respond before pm2 restart (restart kills this process)
+      res.json({ ok: true, message: 'Deploy muvaffaqiyatli' });
+
+      setTimeout(() => {
+        const cmd = `pm2 list | grep -q smart-cam && pm2 restart smart-cam || NODE_ENV=production pm2 start "${APP_DIR}/server/index.cjs" --name smart-cam && pm2 save --force`;
+        require('child_process').exec(cmd, (e, o, err) => {
+          if (e) console.error('[deploy] pm2:', err);
+          else console.log('[deploy] pm2 restarted');
+        });
+      }, 500);
+
+    } catch (err) {
+      fs.unlink(tar, () => {});
+      console.error('[deploy] failed:', err.message);
+      return res.status(500).json({ error: 'Deploy failed', detail: err.message });
+    }
+  });
+}
+
 /* ── Production SPA fallback ─────────────────────── */
 if (isProd) {
   app.get('*', (req, res) => {

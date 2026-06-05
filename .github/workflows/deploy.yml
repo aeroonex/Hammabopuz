@@ -9,7 +9,7 @@ jobs:
   deploy:
     name: Deploy to Server
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -26,79 +26,13 @@ jobs:
             --exclude='.env.production' \
             .
 
-      - name: Upload source to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASS }}
-          source: source.tar.gz
-          target: /tmp/
-
-      - name: Build and restart on server
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASS }}
-          script_stop: true
-          script: |
-            set -e
-            APP_DIR="/var/www/smart-cam"
-            BACKUP="/tmp/smart-cam-bak-$(date +%s)"
-
-            echo "=== [1/6] Backup saqlash ==="
-            mkdir -p "$BACKUP"
-            [ -f "$APP_DIR/.env" ]        && cp "$APP_DIR/.env"        "$BACKUP/"
-            [ -f "$APP_DIR/.env.local" ]  && cp "$APP_DIR/.env.local"  "$BACKUP/"
-            [ -d "$APP_DIR/uploads" ]     && cp -a "$APP_DIR/uploads"  "$BACKUP/"
-
-            echo "=== [2/6] Yangi manba kodini chiqarish ==="
-            mkdir -p "$APP_DIR"
-            tar -xzf /tmp/source.tar.gz -C "$APP_DIR"
-
-            echo "=== [3/6] .env va uploads tiklash ==="
-            [ -f "$BACKUP/.env" ]       && cp "$BACKUP/.env"       "$APP_DIR/"
-            [ -f "$BACKUP/.env.local" ] && cp "$BACKUP/.env.local" "$APP_DIR/"
-            if [ -d "$BACKUP/uploads" ]; then
-              mkdir -p "$APP_DIR/uploads"
-              cp -a "$BACKUP/uploads/." "$APP_DIR/uploads/"
-            fi
-            rm -rf "$BACKUP"
-
-            echo "=== [4/6] Dependencies o'rnatish ==="
-            cd "$APP_DIR"
-            if command -v pnpm &>/dev/null; then
-              pnpm install --frozen-lockfile
-            else
-              npm install
-            fi
-
-            echo "=== [5/6] Build qilish (serverning .env ishlatiladi) ==="
-            pnpm run build 2>/dev/null || npm run build
-
-            echo "=== [6/6] pm2 restart ==="
-            if pm2 list | grep -q "smart-cam"; then
-              pm2 restart smart-cam
-            else
-              NODE_ENV=production pm2 start server/index.cjs \
-                --name smart-cam \
-                --env production
-            fi
-            pm2 save --force
-
-            echo "=== Health check ==="
-            sleep 4
-            if curl -sf http://localhost:3001 > /dev/null 2>&1; then
-              echo "✅ Deploy muvaffaqiyatli! http://${{ secrets.SSH_HOST }}"
-            else
-              echo "⚠️ App javob bermayapti — loglar:"
-              pm2 logs smart-cam --lines 30 --nostream || true
-              exit 1
-            fi
-
-            rm -f /tmp/source.tar.gz
-            echo "=== ✅ Hamma narsa tayyor ==="
+      - name: Upload and deploy via webhook
+        run: |
+          curl -sf -X POST \
+            -H "X-Deploy-Token: ${{ secrets.DEPLOY_TOKEN }}" \
+            -F "source=@source.tar.gz" \
+            --max-time 600 \
+            http://103.195.6.110/api/deploy
 
       - name: Notify Telegram on success
         if: success()
