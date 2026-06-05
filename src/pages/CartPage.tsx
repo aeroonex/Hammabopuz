@@ -24,7 +24,7 @@ export default function CartPage() {
 
   const handleCheckout = () => {
     if (!user) { navigate("/login"); return; }
-    navigate("/checkout");
+    navigate("/", { state: { openCheckout: true } });
   };
 
   return (

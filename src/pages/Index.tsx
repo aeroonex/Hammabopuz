@@ -3,7 +3,7 @@ import {
   CheckCircle2, ChevronDown, Heart, Home, LayoutDashboard, Loader2,
   LogOut, MapPin, MessageCircle, Package, Play, Search, ShieldCheck, ShoppingCart, Sparkles, Star, UserRound, Wallet,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -92,6 +92,7 @@ const CATEGORY_ICONS = [
 
 const Index = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { loading: sessionLoading, user, signOut } = useSessionContext();
   const { products, loading: productsLoading } = useProducts();
   const { cart, cartCount, cartTotal, addToCart, updateQuantity, removeFromCart, clearCart } = useCart();
@@ -114,6 +115,22 @@ const Index = () => {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [telegramLinkLoading, setTelegramLinkLoading] = useState<string | null>(null);
+
+  // CartPage /checkout → "/" redirect ni ushlash
+  useEffect(() => {
+    if (!(location.state as { openCheckout?: boolean } | null)?.openCheckout) return;
+    window.history.replaceState({}, "", "/");
+    if (!user) { navigate("/login"); return; }
+    setForm((prev) => ({
+      ...prev,
+      full_name: profile?.full_name ?? prev.full_name,
+      phone: profile?.phone ?? prev.phone,
+      region: profile?.region ?? prev.region,
+    }));
+    setCartOpen(false);
+    setCheckoutOpen(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state, user]);
 
   // Telegram connection state — synced from profile + realtime updates
   const [tgConnected, setTgConnected] = useState<boolean>(false);
