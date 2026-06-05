@@ -818,7 +818,7 @@ async function handleMessage(
   }
 
   // ── /deploy (admin only — GitHub Actions workflow_dispatch) ──────────────
-  if (text === "/deploy") {
+  if (text === "/deploy" || text === "🚀 Deploy") {
     if (!adminMode) {
       await sendMessage(deps.botToken, chatId, "⛔ Siz admin emassiz.");
       return;
