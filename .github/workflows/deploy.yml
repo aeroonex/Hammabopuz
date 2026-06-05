@@ -15,6 +15,50 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Pre-flight check (secrets + connectivity)
+        run: |
+          echo "=== Secrets tekshirish ==="
+          FAIL=0
+          if [ -z "${{ secrets.SSH_HOST }}" ]; then
+            echo "❌ SSH_HOST secret o'rnatilmagan!"
+            FAIL=1
+          else
+            echo "✅ SSH_HOST: ${{ secrets.SSH_HOST }}"
+          fi
+          if [ -z "${{ secrets.SSH_USER }}" ]; then
+            echo "❌ SSH_USER secret o'rnatilmagan!"
+            FAIL=1
+          else
+            echo "✅ SSH_USER: ${{ secrets.SSH_USER }}"
+          fi
+          if [ -z "${{ secrets.SSH_PASS }}" ]; then
+            echo "❌ SSH_PASS secret o'rnatilmagan!"
+            FAIL=1
+          fi
+          if [ "$FAIL" = "1" ]; then
+            echo ""
+            echo "Secrets qo'shish uchun:"
+            echo "https://github.com/aeroonex/Hammabopuz/settings/secrets/actions"
+            exit 1
+          fi
+          echo "✅ Barcha secrets o'rnatilgan"
+
+          SSH_PORT="${{ secrets.SSH_PORT }}"
+          PORT="${SSH_PORT:-22}"
+          echo ""
+          echo "=== TCP ulanishni tekshirish: ${{ secrets.SSH_HOST }}:$PORT ==="
+          if timeout 15 nc -zv "${{ secrets.SSH_HOST }}" "$PORT" 2>&1; then
+            echo "✅ Port $PORT ochiq — SSH ulanadi"
+          else
+            echo "❌ Port $PORT yopiq yoki blok!"
+            echo ""
+            echo "Agar SSH boshqa portda bo'lsa:"
+            echo "  SSH_PORT secret qo'shing (masalan: 2222)"
+            echo ""
+            echo "Serverda portni tekshirish: ss -tlnp | grep sshd"
+            exit 1
+          fi
+
       - name: Create source archive
         run: |
           tar -czf source.tar.gz \
@@ -32,6 +76,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           password: ${{ secrets.SSH_PASS }}
+          port: ${{ secrets.SSH_PORT || '22' }}
           source: source.tar.gz
           target: /tmp/
 
@@ -41,11 +86,42 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           password: ${{ secrets.SSH_PASS }}
+          port: ${{ secrets.SSH_PORT || '22' }}
           script_stop: true
           script: |
             set -e
             APP_DIR="/var/www/smart-cam"
             BACKUP="/tmp/smart-cam-bak-$(date +%s)"
+
+            echo "=== [0/7] Asosiy paketlar tekshirish ==="
+            command -v node &>/dev/null || {
+              curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+              apt-get install -y nodejs
+            }
+            command -v pnpm &>/dev/null || npm install -g pnpm
+            command -v pm2  &>/dev/null || npm install -g pm2
+            if ! command -v nginx &>/dev/null; then
+              apt-get update -qq && apt-get install -y nginx
+              cat > /etc/nginx/sites-available/smart-cam << 'NGINX'
+            server {
+                listen 80 default_server;
+                server_name _;
+                client_max_body_size 300M;
+                proxy_read_timeout 600s;
+                location / {
+                    proxy_pass http://localhost:3001;
+                    proxy_http_version 1.1;
+                    proxy_set_header Upgrade $http_upgrade;
+                    proxy_set_header Connection 'upgrade';
+                    proxy_set_header Host $host;
+                    proxy_cache_bypass $http_upgrade;
+                }
+            }
+            NGINX
+              ln -sf /etc/nginx/sites-available/smart-cam /etc/nginx/sites-enabled/
+              rm -f /etc/nginx/sites-enabled/default
+              nginx -t && systemctl restart nginx && systemctl enable nginx
+            fi
 
             echo "=== [1/6] Backup saqlash ==="
             mkdir -p "$BACKUP"
@@ -68,17 +144,13 @@ jobs:
 
             echo "=== [4/6] Dependencies o'rnatish ==="
             cd "$APP_DIR"
-            if command -v pnpm &>/dev/null; then
-              pnpm install --frozen-lockfile
-            else
-              npm install
-            fi
+            pnpm install --frozen-lockfile
 
-            echo "=== [5/6] Build qilish (serverning .env ishlatiladi) ==="
+            echo "=== [5/6] Build qilish ==="
             pnpm run build 2>/dev/null || npm run build
 
             echo "=== [6/6] pm2 restart ==="
-            if pm2 list | grep -q "smart-cam"; then
+            if pm2 list 2>/dev/null | grep -q "smart-cam"; then
               pm2 restart smart-cam
             else
               NODE_ENV=production pm2 start server/index.cjs \
@@ -86,11 +158,12 @@ jobs:
                 --env production
             fi
             pm2 save --force
+            pm2 startup systemd -u root --hp /root 2>/dev/null || true
 
             echo "=== Health check ==="
-            sleep 4
+            sleep 5
             if curl -sf http://localhost:3001 > /dev/null 2>&1; then
-              echo "✅ Deploy muvaffaqiyatli! http://${{ secrets.SSH_HOST }}"
+              echo "✅ Deploy muvaffaqiyatli!"
             else
               echo "⚠️ App javob bermayapti — loglar:"
               pm2 logs smart-cam --lines 30 --nostream || true
@@ -106,12 +179,8 @@ jobs:
           curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
             -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{
-              \"status\": \"success\",
-              \"branch\": \"${{ github.ref_name }}\",
-              \"commit\": \"${{ github.sha }}\",
-              \"commit_message\": $(echo '${{ github.event.head_commit.message }}' | head -1 | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')
-            }" || echo "Telegram notify failed (ignored)"
+            -d "{\"status\":\"success\",\"branch\":\"${{ github.ref_name }}\",\"commit\":\"${{ github.sha }}\"}" \
+            || echo "Telegram notify failed (ignored)"
 
       - name: Notify Telegram on failure
         if: failure()
@@ -119,8 +188,5 @@ jobs:
           curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
             -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{
-              \"status\": \"failure\",
-              \"branch\": \"${{ github.ref_name }}\",
-              \"commit\": \"${{ github.sha }}\"
-            }" || echo "Telegram notify failed (ignored)"
+            -d "{\"status\":\"failure\",\"branch\":\"${{ github.ref_name }}\",\"commit\":\"${{ github.sha }}\"}" \
+            || echo "Telegram notify failed (ignored)"
