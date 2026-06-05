@@ -99,3 +99,28 @@ jobs:
 
             rm -f /tmp/source.tar.gz
             echo "=== ✅ Hamma narsa tayyor ==="
+
+      - name: Notify Telegram on success
+        if: success()
+        run: |
+          curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
+            -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"status\": \"success\",
+              \"branch\": \"${{ github.ref_name }}\",
+              \"commit\": \"${{ github.sha }}\",
+              \"commit_message\": $(echo '${{ github.event.head_commit.message }}' | head -1 | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')
+            }" || echo "Telegram notify failed (ignored)"
+
+      - name: Notify Telegram on failure
+        if: failure()
+        run: |
+          curl -sf -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/deploy-notify" \
+            -H "Authorization: Bearer ${{ secrets.DEPLOY_NOTIFY_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"status\": \"failure\",
+              \"branch\": \"${{ github.ref_name }}\",
+              \"commit\": \"${{ github.sha }}\"
+            }" || echo "Telegram notify failed (ignored)"

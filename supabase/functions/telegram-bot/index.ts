@@ -3,12 +3,14 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 import { corsHeaders } from "../_shared/cors.ts";
 import { dispatchOrderEvent } from "../_shared/order-events.ts";
 import {
+  buildAdminReplyKeyboard,
   buildBackToOrdersKeyboard,
   buildOrdersListKeyboard,
   buildPaymentPromptKeyboard,
   buildReceiptReviewKeyboard,
   buildStatusKeyboard,
   buildUserOrderKeyboard,
+  buildUserReplyKeyboard,
   clearSession,
   fetchOrdersPage,
   isValidOrderStatus,
@@ -725,6 +727,7 @@ async function handleMessage(
         adminMode
           ? `✅ ${linked.full_name ?? "Hisob"} admin sifatida ulandi.\n\n${renderAdminPanel(message.from?.first_name)}`
           : `✅ ${linked.full_name ?? "Hisob"} Telegram bilan muvaffaqiyatli ulandi.\n\n${renderUserPanel(message.from?.first_name)}`,
+        adminMode ? buildAdminReplyKeyboard() : buildUserReplyKeyboard(),
       );
 
       if (!adminMode) {
@@ -782,6 +785,7 @@ async function handleMessage(
       deps.botToken,
       chatId,
       adminMode ? renderAdminPanel(message.from?.first_name) : renderUserPanel(message.from?.first_name),
+      adminMode ? buildAdminReplyKeyboard() : buildUserReplyKeyboard(),
     );
     return;
   }
@@ -809,7 +813,7 @@ async function handleMessage(
       await sendMessage(deps.botToken, chatId, "⛔ Siz admin emassiz.");
       return;
     }
-    await sendMessage(deps.botToken, chatId, renderAdminPanel(message.from?.first_name));
+    await sendMessage(deps.botToken, chatId, renderAdminPanel(message.from?.first_name), buildAdminReplyKeyboard());
     return;
   }
 
@@ -821,6 +825,17 @@ async function handleMessage(
     }
     const stats = await buildAdminStats(deps);
     await sendMessage(deps.botToken, chatId, stats);
+    return;
+  }
+
+  // ── Reply keyboard button texts ───────────────────────────────────────────
+  if (text === "📋 Buyurtmalarim" || text === "📋 Buyurtmalar") text = adminMode ? "/admin_orders" : "/orders";
+  if (text === "❓ Yordam" || text === "ℹ️ Yordam") text = "/help";
+  if (text === "📊 Statistika") text = "/admin_stats";
+  if (text === "⏳ Kutayotganlar") text = "/admin_pending";
+  if (text === "🛍️ Do'konga o'tish") {
+    const appUrl = Deno.env.get("APP_URL") ?? "https://hammabopuz.uz";
+    await sendMessage(deps.botToken, chatId, `🛍️ Do'konimizga o'ting:\n${appUrl}`);
     return;
   }
 

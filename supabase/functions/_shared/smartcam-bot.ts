@@ -116,6 +116,30 @@ export function needsPayment(order: Pick<BotOrderRow, "payment_status" | "status
   return order.status !== "rad_etildi" && order.status !== "mijoz_qabul_qildi";
 }
 
+// ─── Reply Keyboards (persistent bottom buttons) ──────────────────────────────
+
+export function buildUserReplyKeyboard() {
+  return {
+    keyboard: [
+      [{ text: "📋 Buyurtmalarim" }, { text: "❓ Yordam" }],
+      [{ text: "🛍️ Do'konga o'tish" }],
+    ],
+    resize_keyboard: true,
+    is_persistent: true,
+  };
+}
+
+export function buildAdminReplyKeyboard() {
+  return {
+    keyboard: [
+      [{ text: "📋 Buyurtmalar" }, { text: "📊 Statistika" }],
+      [{ text: "⏳ Kutayotganlar" }, { text: "ℹ️ Yordam" }],
+    ],
+    resize_keyboard: true,
+    is_persistent: true,
+  };
+}
+
 // ─── Keyboards ────────────────────────────────────────────────────────────────
 
 export function buildStatusKeyboard(orderId: string, currentStatus?: string) {
